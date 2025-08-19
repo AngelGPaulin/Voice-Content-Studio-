@@ -6,6 +6,15 @@ import re
 import ChatTTS
 import numpy as np
 import moviepy.editor as mp
+import nltk
+from nltk.tokenize import sent_tokenize
+import time
+
+# Ensure NLTK punkt tokenizer is downloaded
+try:
+    nltk.data.find('tokenizers/punkt')
+except nltk.downloader.DownloadError:
+    nltk.download('punkt')
 
 # --- GLOBAL CONFIGURATION ---
 # Folder paths
@@ -21,9 +30,9 @@ VOICES_DIR = os.path.join(project_root, "voices")
 # File names
 input_text_filename = "input_text.txt"
 input_video_filename = "Minecraft.mp4"
-output_audio_filename = "output_generated_audio.wav"
-output_srt_filename = "output_generated_subtitles.srt"
-output_video_filename = "output_video_with_subtitles.mp4"
+output_audio_filename = "Reddit_audio.wav"
+output_srt_filename = "Reddit_subtitles.srt"
+output_video_filename = "Reddit.mp4"
 speaker_voice_filename = "speaker_women.pt"
 
 # Full path construction
@@ -95,29 +104,28 @@ def srt_to_subtitles_clips(segments, video_size):
 
             current_word_index = 0
             while current_word_index < num_words:
-                # Obtiene las palabras para el fragmento de subtítulo actual (máximo 3)
-                chunk_words_data = words_data[current_word_index : current_word_index + 3]
+                # Obtiene las palabras para el fragmento de subtítulo actual (máximo 1-3)
+                # Mantener en 1 palabra por ahora para mayor granularidad.
+                chunk_words_data = words_data[current_word_index : current_word_index + 1]
                 
                 # Obtiene el texto a mostrar, eliminando espacios extra
                 display_text = " ".join([word_info['word'].strip() for word_info in chunk_words_data])
 
                 # Obtiene el tiempo de inicio y fin preciso para este fragmento
-                # El inicio es el inicio de la primera palabra del chunk
                 chunk_start_time = chunk_words_data[0]['start']
-                # El fin es el fin de la última palabra del chunk
                 chunk_end_time = chunk_words_data[-1]['end']
 
                 # Crea el TextClip para este fragmento
                 try:
                     txt_clip = mp.TextClip(
                         display_text,
-                        fontsize=120,          # Tamaño de fuente aumentado para mejor visibilidad
-                        color='white',         # Color de relleno blanco
-                        font='Impact',         # Intentando la fuente 'Impact' para un aspecto audaz
-                        stroke_color='black',  # Color de trazo negro
-                        stroke_width=6,        # Ancho de trazo aumentado para un contorno más prominente
+                        fontsize=120,           # Tamaño de fuente aumentado para mejor visibilidad
+                        color='white',          # Color de relleno blanco
+                        font='Impact',          # Intentando la fuente 'Impact' para un aspecto audaz
+                        stroke_color='black',   # Color de trazo negro
+                        stroke_width=6,         # Ancho de trazo aumentado para un contorno más prominente
                         size=(video_size[0] * 0.9, None), # Cuadro de texto más ancho para acomodar una fuente más grande
-                        method='caption'       # Todavía útil para el ajuste interno si una palabra es demasiado larga
+                        method='caption'        # Todavía útil para el ajuste interno si una palabra es demasiado larga
                     )
                 except Exception as e:
                     print(f"Error al cargar la fuente 'Impact': {e}. Intentando 'Arial-Bold'.")
@@ -126,7 +134,7 @@ def srt_to_subtitles_clips(segments, video_size):
                             display_text,
                             fontsize=120,
                             color='white',
-                            font='Arial-Bold', # Fallback a Arial-Bold
+                            font='Arial-Bold', # Fallback a Arial-Bold. Aquí puedes probar "Arial-Italic" si la tienes instalada
                             stroke_color='black',
                             stroke_width=6,
                             size=(video_size[0] * 0.9, None),
@@ -148,7 +156,7 @@ def srt_to_subtitles_clips(segments, video_size):
                 txt_clip = txt_clip.set_position('center') # Mantener el texto centrado
                 subtitles.append(txt_clip)
 
-                current_word_index += 3 # Avanza al siguiente fragmento de 3 palabras
+                current_word_index += 1 # Avanza al siguiente fragmento
         else:
             # Fallback si por alguna razón no hay timestamps de palabras (menos preciso)
             print(f"Advertencia: No se encontraron timestamps de palabras para el segmento: {segment.get('text', 'N/A')}. Usando tiempos de segmento.")
@@ -167,7 +175,7 @@ def srt_to_subtitles_clips(segments, video_size):
 
             current_word_index_fallback = 0
             while current_word_index_fallback < num_words:
-                chunk_words = words[current_word_index_fallback : current_word_index_fallback + 3]
+                chunk_words = words[current_word_index_fallback : current_word_index_fallback + 1] # Mantener en 1 palabra por ahora
                 display_text_fallback = " ".join(chunk_words)
 
                 chunk_start_time_fallback = start_time + (current_word_index_fallback * duration_per_word)
@@ -215,31 +223,32 @@ def srt_to_subtitles_clips(segments, video_size):
                 txt_clip = txt_clip.set_start(chunk_start_time_fallback).set_duration(chunk_end_time_fallback - chunk_start_time_fallback)
                 txt_clip = txt_clip.set_position('center')
                 subtitles.append(txt_clip)
-                current_word_index_fallback += 3
+                current_word_index_fallback += 1
 
     return subtitles
 
-# --- FUNCIONES PRINCIPALES ---
+# --- PRINCIPAL FUNCTIONS ---
 def generate_chattts_audio():
-    """Lee el texto de un archivo y lo convierte a voz."""
+    """Lee el texto de un archivo, lo divide en oraciones y luego en fragmentos más pequeños,
+    los convierte a voz, y finalmente concatena el audio."""
     try:
         with open(input_text_path, 'r', encoding='utf-8') as f:
-            text_to_convert = f.read()
+            full_text = f.read()
     except FileNotFoundError:
         print(f"Error: No se encontró el archivo '{input_text_path}'. Creando uno de ejemplo.")
         os.makedirs(TEXT_DIR, exist_ok=True)
         with open(input_text_path, 'w', encoding='utf-8') as f:
             f.write("Hola, este es un texto de prueba para la conversión de voz.")
-        text_to_convert = "Hola, este es un texto de prueba para la conversión de voz."
+        full_text = "Hola, este es un texto de prueba para la conversión de voz."
 
     print(f"\nGenerando audio para el texto con {speaker_voice_path}:")
-    print(text_to_convert)
+    print(full_text)
 
     try:
         spk = torch.load(speaker_voice_path, map_location=device)
     except FileNotFoundError:
         print(f"Error: No se encontró el archivo del hablante en '{speaker_voice_path}'.")
-        return None
+        return None, None # Modificado para devolver None para full_text también
 
     params_infer_code = ChatTTS.Chat.InferCodeParams(
         spk_emb=spk,
@@ -247,42 +256,124 @@ def generate_chattts_audio():
         top_P=0.7,
         top_K=20,
     )
+    # MODIFICACIÓN CLAVE 1: Eliminar el prompt de ChatTTS para reducir alucinaciones
     params_refine_text = ChatTTS.Chat.RefineTextParams(
-        prompt='[oral_2][laugh_0][break_6]',
+        prompt='', # Se ha eliminado el prompt '[oral_2][laugh_0][break_6]'
     )
 
-    wavs = chat.infer(
-        [text_to_convert],
-        params_refine_text=params_refine_text,
-        params_infer_code=params_infer_code,
-    )
+    all_audio_data = []
+    
+    # Split the text into sentences
+    sentences = sent_tokenize(full_text)
+    
+    # MODIFICACIÓN CLAVE: Aumentar el tamaño máximo del fragmento para TTS
+    # Esto permite a ChatTTS generar segmentos de voz más largos y naturales,
+    # reduciendo la necesidad de concatenar tantos "pedazos".
+    MAX_CHARS_PER_TTS_CHUNK = 200 # Aumentado de 100 a 200
 
-    if isinstance(wavs[0], torch.Tensor):
-        audio_data = wavs[0].cpu().numpy()
-    elif isinstance(wavs[0], np.ndarray):
-        audio_data = wavs[0]
-    else:
-        raise TypeError(f"El tipo de dato de audio retornado no es soportado: {type(wavs[0])}")
+    # Nueva lógica para fragmentar el texto de manera más inteligente
+    # para mejorar la fluidez de la voz generada.
+    text_chunks_for_tts = []
+    current_chunk = ""
+    for sentence in sentences:
+        # Si añadir la siguiente oración hace que el chunk actual sea demasiado largo,
+        # o si la oración actual por sí misma es muy larga, procesa el chunk actual
+        # y comienza uno nuevo.
+        if len(current_chunk) + len(sentence) + (1 if current_chunk else 0) > MAX_CHARS_PER_TTS_CHUNK:
+            if current_chunk: # Añade el chunk actual si no está vacío
+                text_chunks_for_tts.append(current_chunk.strip())
+            current_chunk = sentence.strip() # Comienza un nuevo chunk con la oración actual
+        else:
+            current_chunk += (" " if current_chunk else "") + sentence.strip()
+
+    if current_chunk: # Añade cualquier chunk restante
+        text_chunks_for_tts.append(current_chunk.strip())
+
+    # --- LIMPIEZA DE CARACTERES Y NORMALIZACIÓN DE TEXTO ---
+    # Se aplica la limpieza a los chunks ya formados.
+    cleaned_and_normalized_chunks = []
+    for chunk in text_chunks_for_tts:
+        temp_chunk = chunk.replace("'", "").replace('"', '').replace(':', ', ').replace('-', ' ').replace('—', ' ')
+        cleaned_chunk = re.sub(r'[^a-zA-Z0-9\s.,!?]', '', temp_chunk)
+        cleaned_chunk = re.sub(r'\s+', ' ', cleaned_chunk).strip()
+        if cleaned_chunk:
+            cleaned_and_normalized_chunks.append(cleaned_chunk)
+    
+    final_chunks_to_process = cleaned_and_normalized_chunks
+
+    # Process each smaller chunk individually and concatenate audio
+    print(f"Total de fragmentos de texto (limpios y normalizados) para procesar: {len(final_chunks_to_process)}")
+    for i, chunk in enumerate(final_chunks_to_process):
+        print(f"Procesando fragmento {i+1}/{len(final_chunks_to_process)} (longitud: {len(chunk)}): {chunk[:70]}...")
+        
+        chunk_for_tts = chunk.strip()
+
+        try:
+            wavs_chunk = chat.infer(
+                [chunk_for_tts],
+                params_refine_text=params_refine_text,
+                params_infer_code=params_infer_code,
+            )
+            if isinstance(wavs_chunk[0], torch.Tensor):
+                audio_data_chunk = wavs_chunk[0].cpu().numpy()
+            elif isinstance(wavs_chunk[0], np.ndarray):
+                audio_data_chunk = wavs_chunk[0]
+            else:
+                raise TypeError(f"El tipo de dato de audio retornado no es soportado: {type(wavs_chunk[0])}")
+            
+            all_audio_data.append(audio_data_chunk)
+            
+            # Siempre añade una pequeña pausa universal entre chunks para transiciones más suaves
+            if i < len(final_chunks_to_process) - 1:
+                universal_silence_duration_samples = int(0.05 * 24000) # 0.05 segundos de silencio universal
+                universal_silent_chunk = np.zeros(universal_silence_duration_samples, dtype=audio_data_chunk.dtype)
+                all_audio_data.append(universal_silent_chunk)
+
+            # Añade una pausa más larga solo si el chunk original terminó con puntuación de fin de oración
+            # y no es el último chunk. Esta pausa se añade *adicionalmente* a la universal.
+            if chunk.strip().endswith(('.', '!', '?', ';')) and i < len(final_chunks_to_process) - 1:
+                sentence_end_silence_duration_samples = int(0.15 * 24000) # 0.15 segundos adicionales para un total de 0.2s
+                sentence_end_silent_chunk = np.zeros(sentence_end_silence_duration_samples, dtype=audio_data_chunk.dtype)
+                all_audio_data.append(sentence_end_silent_chunk)
+
+        except Exception as e:
+            print(f"Error al generar audio para el fragmento '{chunk[:100]}...': {e}. Saltando este fragmento.")
+            continue
+
+    if not all_audio_data:
+        print("No se pudo generar audio para ninguna parte del texto.")
+        return None, None
+
+    # Concatenate all generated audio chunks
+    final_audio_data = np.concatenate(all_audio_data)
 
     os.makedirs(AUDIO_DIR, exist_ok=True)
-    sf.write(output_audio_path, audio_data, 24000)
+    sf.write(output_audio_path, final_audio_data, 24000) # Assuming 24000 Hz sample rate
     print(f"Audio guardado en: {output_audio_path}")
-    return output_audio_path
+    return output_audio_path, full_text
 
-def transcribe_audio_to_srt(audio_file_path):
+def transcribe_audio_to_srt(audio_file_path, original_text): # Añadido original_text como parámetro
     """Transcribe un archivo de audio y guarda el resultado como subtítulos SRT."""
     print(f"\nIniciando transcripción de audio: {audio_file_path}")
 
     try:
-        # Habilitar word_timestamps para obtener tiempos precisos por palabra
-        model = whisper.load_model("small", device=device)
-        result = model.transcribe(audio_file_path, fp16=False, word_timestamps=True)
+        # MODIFICACIÓN CLAVE: Cambiar a un modelo Whisper más pequeño (medium) para evitar CUDA out of memory
+        # El modelo "medium" es un buen equilibrio entre precisión y requisitos de memoria.
+        model = whisper.load_model("medium", device=device) # Cambiado de "large-v2" a "medium"
+        
+        # MODIFICACIÓN CLAVE: Especificar el idioma de la transcripción (inglés)
+        # Y añadir el texto original como initial_prompt para guiar la transcripción.
+        result = model.transcribe(
+            audio_file_path,
+            fp16=False,
+            word_timestamps=True,
+            language="en",
+            initial_prompt=original_text # Se ha añadido el texto original como prompt inicial
+        )
 
         os.makedirs(SUBTITLES_DIR, exist_ok=True)
         with open(output_srt_path, "w", encoding="utf-8") as srt_file:
             for i, segment in enumerate(result["segments"]):
-                # El archivo SRT sigue conteniendo el segmento completo,
-                # pero los clips de video usarán los tiempos de palabra para mayor precisión.
                 start_time = format_timestamp(segment['start'], always_include_hours=True, decimal_marker=',')
                 end_time = format_timestamp(segment['end'], always_include_hours=True, decimal_marker=',')
                 srt_file.write(f"{i + 1}\n")
@@ -290,13 +381,13 @@ def transcribe_audio_to_srt(audio_file_path):
                 srt_file.write(f"{segment['text'].strip()}\n\n")
 
         print(f"Transcripción y subtítulos guardados en: {output_srt_path}")
-        return result # Retornar el objeto completo 'result' que contiene 'segments' y 'words'
+        return result
 
     except Exception as e:
         print(f"Error durante la transcripción: {e}")
         return None
 
-def create_final_video(srt_data): # Ahora recibe los datos de transcripción
+def create_final_video(srt_data):
     """
     Combina el video, el audio generado y los subtítulos en un video final.
     Ahora el video se recorta, redimensiona y ajusta su duración.
@@ -319,14 +410,11 @@ def create_final_video(srt_data): # Ahora recibe los datos de transcripción
         print(f"Cargando audio: {output_audio_path}")
         audio_clip = mp.AudioFileClip(output_audio_path)
 
-        # Establece la duración del video final para que coincida con la duración del audio
         final_clip = final_clip.set_duration(audio_clip.duration)
 
-        # El audio del video original es reemplazado por el nuevo audio
         final_clip = final_clip.set_audio(audio_clip)
 
         print("Generando subtítulos desde los datos de transcripción...")
-        # Pasar directamente los segmentos de la transcripción a la función de clips
         subtitles_clips = srt_to_subtitles_clips(srt_data["segments"], final_clip.size)
 
         final_video = mp.CompositeVideoClip([final_clip] + subtitles_clips)
@@ -350,10 +438,13 @@ def create_final_video(srt_data): # Ahora recibe los datos de transcripción
         print(f"Error: No se pudo encontrar el archivo necesario: {e}")
     except Exception as e:
         print(f"Ocurrió un error inesperado al crear el video: {e}")
+        print("Sugerencia: Si el error es 'WinError 32', el archivo 'temp-audio.m4a' podría estar bloqueado.")
+        print("Asegúrate de que ningún otro programa (reproductor de video, explorador de archivos) esté usando los archivos generados o intenta reiniciar el script después de unos segundos.")
+        print("También puedes probar a eliminar manualmente 'temp-audio.m4a' antes de volver a ejecutar si el error persiste.")
 
 if __name__ == "__main__":
-    audio_file = generate_chattts_audio()
-    if audio_file:
-        srt_result = transcribe_audio_to_srt(audio_file)
-        if srt_result: # Asegurarse de que la transcripción fue exitosa
+    audio_file, original_text_content = generate_chattts_audio() # Captura el texto original
+    if audio_file and original_text_content:
+        srt_result = transcribe_audio_to_srt(audio_file, original_text_content) # Pasa el texto original
+        if srt_result:
             create_final_video(srt_result)
